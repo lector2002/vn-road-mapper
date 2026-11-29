@@ -150,11 +150,12 @@ def fit(X, y, c=1.0, steps=50):
 
 class Probe:
     def __init__(self, mean, scale, coef, intercept, threshold=0.5, info=None, embedder=None, grass_threshold=1.0,
-                 road_check=False):
+                 road_check=False, occlusion_read=True):
         self.mean, self.scale, self.coef = (np.asarray(a, np.float64) for a in (mean, scale, coef))
         self.intercept, self.threshold, self.info = float(intercept), float(threshold), info or {}
         self.grass_threshold = float(grass_threshold)
         self.road_check = bool(road_check)
+        self.occlusion_read = bool(occlusion_read)
         self.embedder = embedder
 
     def checks(self, label):
@@ -240,7 +241,7 @@ class Probe:
         return self.occluded_nonvote(summary, ps)
 
     def check(self, summary, image, class_map=None):
-        can_check_occlusion = class_map is not None and self.road_check
+        can_check_occlusion = class_map is not None and self.road_check and self.occlusion_read
         if can_check_occlusion and not surface_vote(summary):
             occluded = self.check_occluded_road(summary, image, class_map)
             if occluded is not None:
@@ -264,7 +265,7 @@ class Probe:
 
     def save(self, path):
         data = {"info": self.info, "threshold": self.threshold, "grass_threshold": self.grass_threshold,
-                "road_check": self.road_check,                 "intercept": self.intercept,
+                "road_check": self.road_check, "occlusion_read": self.occlusion_read, "intercept": self.intercept,
                 **{k: [float(f"{v:.6g}") for v in getattr(self, k)] for k in ("mean", "scale", "coef")}}
         Path(path).write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -272,7 +273,8 @@ class Probe:
     def load(cls, path=DEFAULT_PROBE):
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(d["mean"], d["scale"], d["coef"], d["intercept"], d["threshold"], d.get("info"),
-                   grass_threshold=d.get("grass_threshold", 1.0), road_check=d.get("road_check", False))
+                   grass_threshold=d.get("grass_threshold", 1.0), road_check=d.get("road_check", False),
+                   occlusion_read=d.get("occlusion_read", True))
 
 
 def load_default(path=DEFAULT_PROBE):

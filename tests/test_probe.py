@@ -76,7 +76,7 @@ def test_load_default_is_none_without_a_file(tmp_path):
 def test_shipped_probe_loads():
     p = probe.load_default()
     assert p is not None and len(p.coef) == len(p.mean) == 512 and 0 < p.threshold < 1
-    assert p.grass_threshold == 1.0 and p.road_check
+    assert p.grass_threshold == 1.0 and p.road_check and p.occlusion_read
 
 
 def test_pick_threshold_switches_nothing_when_no_threshold_is_safe():
@@ -203,6 +203,15 @@ def test_road_check_round_trips_and_defaults_to_off(tmp_path):
     assert not probe.Probe.load(tmp_path / "p.json").road_check
 
 
+def test_occlusion_read_round_trips_and_defaults_to_on(tmp_path):
+    probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0, occlusion_read=False).save(tmp_path / "p.json")
+    assert not probe.Probe.load(tmp_path / "p.json").occlusion_read
+    d = json.loads((tmp_path / "p.json").read_text())
+    del d["occlusion_read"]
+    (tmp_path / "p.json").write_text(json.dumps(d))
+    assert probe.Probe.load(tmp_path / "p.json").occlusion_read
+
+
 @pytest.mark.skipif(os.environ.get("RUN_MODEL_TESTS") != "1", reason="downloads CLIP; set RUN_MODEL_TESTS=1")
 def test_real_clip_gives_a_zero_shot_unpaved_probability():
     p = probe.Embedder().p_unpaved(Image.new("RGB", (64, 64), (128, 120, 110)))
@@ -247,6 +256,15 @@ def test_occluded_road_read_labels_when_both_crops_agree():
     out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), occluded_lane_map())
     assert out["label"] == "paved" and out["confidence"] == 0.85 and out["p_unpaved"] == 0.125
     assert embedder.calls == [(23, 31), (28, 55)]
+
+
+def test_occlusion_read_can_be_disabled_for_road_check_scores():
+    embedder = FakeRoadEmbedder(0.1)
+    p = probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0, embedder=embedder,
+                    road_check=True, occlusion_read=False)
+    out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), occluded_lane_map())
+    assert out == {"label": "paved", "confidence": 0.9, "p_unpaved": 0.1}
+    assert embedder.crops == [(10, 25)]
 
 
 def test_occluded_road_read_preserves_a_direct_surface_vote():
