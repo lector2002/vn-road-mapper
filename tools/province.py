@@ -311,8 +311,22 @@ def segmentation_current(folder, fingerprint=None):
 def _segment_one(folder):
     from pipeline.segmentation import segment as seg
     started = time.perf_counter()
+    labelled = folder / "segmentation.csv"
+    backup = folder / "segmentation.stale.csv"
+    backed_up = False
+    if labelled.exists() and not segmentation_current(folder):
+        backup.unlink(missing_ok=True)
+        labelled.replace(backup)
+        backed_up = True
     (folder / "segmentation.meta.json").write_text(json.dumps({"fingerprint": segmentation_fingerprint()}))
-    rows = seg.run(folder / "frames", folder, overlays=0, probe=_worker["probe"], segmenter=_worker["segmenter"])[1]
+    try:
+        rows = seg.run(folder / "frames", folder, overlays=0, probe=_worker["probe"], segmenter=_worker["segmenter"])[1]
+    except Exception:
+        if backed_up and not labelled.exists():
+            backup.replace(labelled)
+        raise
+    if backed_up:
+        backup.unlink(missing_ok=True)
     return folder.name, len(rows), time.perf_counter() - started
 
 
@@ -353,8 +367,6 @@ def segment(out, workers=2, log=print):
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
     todo = pending_segmentation(out)
-    for folder in stale_segmentation(out):
-        (folder / "segmentation.csv").unlink(missing_ok=True)
     threads = max(1, (os.cpu_count() or 1) // workers)
     done = 0
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
@@ -440,7 +452,9 @@ class Ways:
 
 
 def ensure_dem_tiles(flood_dir, bounds, fetch, log=print):
-    """The Copernicus DEM tiles covering `bounds`, downloading any the floodcheck fetch did not need."""
+    """The available Copernicus DEM tiles covering `bounds`; unpublished offshore tiles are skipped."""
+    import urllib.error
+
     from tools.floodcheck import DEM, tiles
     paths = []
     for la, lo in sorted(tiles(bounds)):
@@ -449,7 +463,13 @@ def ensure_dem_tiles(flood_dir, bounds, fetch, log=print):
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             log(f"flood: downloading DEM tile N{la:02d} E{lo:03d}")
-            fetch(DEM.format(name), path)
+            try:
+                fetch(DEM.format(name), path)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                log(f"flood: DEM tile N{la:02d} E{lo:03d} is unavailable; skipping")
+                continue
         paths.append(str(path))
     return paths
 
@@ -551,14 +571,15 @@ def db(out, dsn, log=print):
 
 
 def summary(out, log=print):
-    """What the run covered: photos, matched frames, roads with any imagery and with a surface call."""
+    """What the run covered: photos, matched frames, raw labels, and confident surface calls."""
     from collections import Counter
     out = Path(out)
     roads = {r["way_id"]: r for r in read(out / "flood_risk.csv")}
     fused = {r["way_id"]: r for r in read(out / "ways.csv")}
     proposals = read(out / "proposals.csv")
     imagery_rows = read(out / "imagery.csv")
-    km = defaultdict(lambda: [0.0, 0.0, 0.0])  # all roads, imaged roads, roads with a surface call
+    confident = {r["way_id"] for r in proposals if r["status"] != "weak"}
+    km = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])  # all roads, imaged, raw label, confident call
     for way_id, r in roads.items():
         length_km = float(r["length_m"]) / 1000
         km[r["highway"]][0] += length_km
@@ -566,18 +587,23 @@ def summary(out, log=print):
             km[r["highway"]][1] += length_km
             if fused[way_id]["surface"]:
                 km[r["highway"]][2] += length_km
-    total, covered, called = (sum(v[i] for v in km.values()) for i in range(3))
+                if way_id in confident:
+                    km[r["highway"]][3] += length_km
+    total, covered, labelled, called = (sum(v[i] for v in km.values()) for i in range(4))
     matched = sum(1 for folder in runs_of(out) if (folder / "matches.csv").exists()
                   for m in read(folder / "matches.csv") if m["way_id"])
-    with_call = {w: r for w, r in fused.items() if r["surface"]}
+    with_label = {w: r for w, r in fused.items() if r["surface"]}
+    with_call = {w: r for w, r in with_label.items() if w in confident}
     result = {
         "photos": dict(Counter(r["source"] for r in imagery_rows)),
         "runs": len(runs_of(out)),
         "matched_frames": matched,
         "ways_covered": len(fused),
+        "ways_with_label": len(with_label),
         "ways_with_call": len(with_call),
         "road_km": round(total, 1),
         "road_km_covered": round(covered, 1),
+        "road_km_with_label": round(labelled, 1),
         "road_km_with_call": round(called, 1),
         "km_by_highway": {k: [round(x, 1) for x in v] for k, v in sorted(km.items(), key=lambda kv: -kv[1][0])},
         "surface_calls": dict(Counter(r["surface"] for r in fused.values())),

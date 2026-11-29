@@ -147,18 +147,22 @@ def test_db_rows_from_step_files(tmp_path, monkeypatch):
 def test_summary_counts_coverage_by_class(tmp_path):
     province.write(tmp_path / "flood_risk.csv", province.FLOOD_FIELDS,
                    [{"way_id": 1, "highway": "track", "length_m": 500, "flood_risk": "high"},
-                    {"way_id": 2, "highway": "track", "length_m": 1500, "flood_risk": "low"}])
+                    {"way_id": 2, "highway": "track", "length_m": 1500, "flood_risk": "low"},
+                    {"way_id": 3, "highway": "track", "length_m": 2500, "flood_risk": "low"}])
     province.write(tmp_path / "ways.csv", ["way_id", "surface"], [{"way_id": 1, "surface": "unpaved"},
-                                                                  {"way_id": 2, "surface": ""}])
+                                                                  {"way_id": 2, "surface": ""},
+                                                                  {"way_id": 3, "surface": "dirt"}])
     province.write(tmp_path / "proposals.csv", ["way_id", "status", "proposed_surface"],
-                   [{"way_id": 1, "status": "add", "proposed_surface": "unpaved"}])
+                   [{"way_id": 1, "status": "add", "proposed_surface": "unpaved"},
+                    {"way_id": 3, "status": "weak", "proposed_surface": ""}])
     province.write(tmp_path / "imagery.csv", province.IMAGERY_FIELDS, [photo("mapillary", "s", "1", 18, 105, 1)])
     province.write(tmp_path / "timings.csv", ["step", "seconds", "finished"], [{"step": "frames", "seconds": 9}])
     (tmp_path / "runs").mkdir()
     s = province.summary(tmp_path, log=lambda *a: None)
-    assert s["road_km"] == 2.0 and s["road_km_covered"] == 2.0 and s["road_km_with_call"] == 0.5
-    assert s["ways_covered"] == 2 and s["ways_with_call"] == 1
-    assert s["km_by_highway"] == {"track": [2.0, 2.0, 0.5]}
+    assert s["road_km"] == 4.5 and s["road_km_covered"] == 4.5
+    assert s["road_km_with_label"] == 3.0 and s["road_km_with_call"] == 0.5
+    assert s["ways_covered"] == 3 and s["ways_with_label"] == 2 and s["ways_with_call"] == 1
+    assert s["km_by_highway"] == {"track": [4.5, 4.5, 3.0, 0.5]}
     assert s["flood_risk_with_call"] == {"high": 1} and s["proposed_tags"] == {"unpaved": 1}
     assert s["seconds"] == {"frames": 9}
 
@@ -210,6 +214,44 @@ def test_ensure_dem_tiles_downloads_only_missing_tiles(tmp_path):
     assert paths[0].endswith("Copernicus_DSM_COG_10_N18_00_E105_00_DEM.tif")
     province.ensure_dem_tiles(tmp_path, (105.2, 18.2, 105.4, 18.4), fetch, log=lambda *a: None)
     assert len(calls) == 1
+
+
+def test_ensure_dem_tiles_skips_an_unpublished_offshore_tile(tmp_path):
+    import urllib.error
+
+    def missing(url, path):
+        raise urllib.error.HTTPError(url, 404, "missing", {}, None)
+
+    assert province.ensure_dem_tiles(tmp_path, (105.2, 18.2, 105.4, 18.4), missing, log=lambda *a: None) == []
+
+
+def test_segment_one_restores_stale_rows_when_labelling_never_starts(tmp_path, monkeypatch):
+    from pipeline.segmentation import segment as seg
+
+    run = tmp_path / "run"
+    (run / "frames").mkdir(parents=True)
+    (run / "frames" / "0.jpg").write_bytes(b"x")
+    (run / "segmentation.csv").write_text("old rows")
+    (run / "segmentation.meta.json").write_text(json.dumps({"fingerprint": "old"}))
+    monkeypatch.setattr(province, "_worker", {"probe": None, "segmenter": None})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("worker never started")
+
+    monkeypatch.setattr(seg, "run", fail)
+    with pytest.raises(RuntimeError):
+        province._segment_one(run)
+    assert (run / "segmentation.csv").read_text() == "old rows"
+    assert not (run / "segmentation.stale.csv").exists()
+
+    def succeed(frames_dir, out_dir, **kwargs):
+        (run / "segmentation.csv").write_text("new rows")
+        return None, ["row"], 0
+
+    monkeypatch.setattr(seg, "run", succeed)
+    assert province._segment_one(run)[1] == 1
+    assert (run / "segmentation.csv").read_text() == "new rows"
+    assert not (run / "segmentation.stale.csv").exists()
 
 
 def test_seconds_by_step_sums_reruns(tmp_path, capsys):
