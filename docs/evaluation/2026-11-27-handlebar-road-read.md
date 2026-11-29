@@ -52,10 +52,18 @@ Mapillary, Cần Thơ and the KartaView test set keep exactly the same headline 
 L=docs/evaluation/data
 python -m tools.benchmark $L/2026-11-22-panoramax-delta-dirt-labels.csv \
   --prefer $L/2026-11-22-panoramax-delta-dirt-owner-spot-check.csv --out output/bench/panoramax-after
+python -m tools.benchmark $L/2026-11-22-panoramax-delta-dirt-labels.csv \
+  --prefer $L/2026-11-22-panoramax-delta-dirt-owner-spot-check.csv \
+  --no-occlusion-read --out output/bench/panoramax-pr18   # the first road check, without the occlusion read
+python -m tools.benchmark $L/2026-11-22-panoramax-delta-dirt-labels.csv \
+  --prefer $L/2026-11-22-panoramax-delta-dirt-owner-spot-check.csv \
+  --no-road-check --out output/bench/panoramax-before     # before PR #18
 python -m pytest tests -q
 ```
 
 The regression score uses cached SegFormer class maps and crop embeddings; the visible road-box crops affected by the veto were read again with the real CLIP model.
+
+A current-main rescore on 2026-11-29 (after the segmentation resize change) gives the same final result as the table: 140 of 169 clear frames vote, 129 of 140 are right, 1 unpaved frame is called paved, 10 paved frames are called unpaved, and all 14 collections are right. The first road check alone (`--no-occlusion-read`) votes in 101 of 169 clear frames with 70 of 101 right (0 unpaved called paved, 31 paved called unpaved, 9 of 14 collections); the one-frame difference from the branch-time "before" row is evaluation drift since that run. Before the first road check (`--no-road-check`), 42 of 169 clear frames vote and 28 of 42 are right.
 
 ## Remaining gap
 

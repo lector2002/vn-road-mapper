@@ -178,6 +178,8 @@ def main(argv=None):
     p.add_argument("--no-probe", action="store_true", help="score SegFormer alone, without the dirt probe")
     p.add_argument("--no-road-check", action="store_true",
                    help="keep the dirt probe but skip the road check on vegetation and low-confidence frames")
+    p.add_argument("--no-occlusion-read", action="store_true",
+                   help="keep the road check but skip the handlebar occlusion read")
     p.add_argument("--split", help="score only rows whose split column has this value, e.g. test")
     p.add_argument("--prefer", type=Path, action="append", default=[],
                    help="label CSV whose labels win for the same photo, e.g. an owner spot check (repeatable)")
@@ -187,6 +189,8 @@ def main(argv=None):
     probe = None if args.no_probe else load_default()
     if probe and args.no_road_check:
         probe.road_check = False
+    if probe and args.no_occlusion_read:
+        probe.occlusion_read = False
     try:
         result = run(args.labels, args.out, args.model, args.min_confidence,
                      probe=probe, split=args.split, prefer=args.prefer)
