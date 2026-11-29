@@ -285,7 +285,7 @@ def test_occlusion_read_can_be_disabled_for_road_check_scores():
                     road_check=True, occlusion_read=False)
     out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), occluded_lane_map())
     assert out == {"label": "paved", "confidence": 0.9, "p_unpaved": 0.1}
-    assert embedder.crops == [(10, 25)]
+    assert embedder.crops == [(10, 25), (28, 55)]
 
 
 def test_occluded_road_read_preserves_a_direct_surface_vote():
