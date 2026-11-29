@@ -313,17 +313,23 @@ def _segment_one(folder):
     started = time.perf_counter()
     labelled = folder / "segmentation.csv"
     backup = folder / "segmentation.stale.csv"
+    meta = folder / "segmentation.meta.json"
+    old_meta = meta.read_text() if meta.exists() else None
     backed_up = False
     if labelled.exists() and not segmentation_current(folder):
         backup.unlink(missing_ok=True)
         labelled.replace(backup)
         backed_up = True
-    (folder / "segmentation.meta.json").write_text(json.dumps({"fingerprint": segmentation_fingerprint()}))
+    meta.write_text(json.dumps({"fingerprint": segmentation_fingerprint()}))
     try:
         rows = seg.run(folder / "frames", folder, overlays=0, probe=_worker["probe"], segmenter=_worker["segmenter"])[1]
     except Exception:
         if backed_up and not labelled.exists():
             backup.replace(labelled)
+            if old_meta is None:
+                meta.unlink(missing_ok=True)
+            else:
+                meta.write_text(old_meta)
         raise
     if backed_up:
         backup.unlink(missing_ok=True)
@@ -398,8 +404,11 @@ def match(out, url, log=print):
     for folder in runs_of(out):
         rows = sorted(present(folder), key=lambda r: r["timestamp"])
         names = {r["filename"] for r in rows}
-        if len(rows) < 2 or ((folder / "matches.csv").exists()
-                             and {m["filename"] for m in read(folder / "matches.csv")} == names):
+        if len(rows) < 2:
+            empty = dict.fromkeys(mm.CSV_FIELDS[1:], "")
+            write(folder / "matches.csv", mm.CSV_FIELDS, [{"filename": r["filename"], **empty} for r in rows])
+            continue
+        if (folder / "matches.csv").exists() and {m["filename"] for m in read(folder / "matches.csv")} == names:
             continue
         empty = dict.fromkeys(mm.CSV_FIELDS[1:], "")
         result = []

@@ -91,6 +91,10 @@ def test_match_uses_present_frames_and_skips_done_runs(tmp_path, monkeypatch):
     (run / "frames" / "2.jpg").write_bytes(b"x")
     province.match(tmp_path, "http://localhost:8002", log=lambda *a: None)
     assert len(calls) == 2 and {m["filename"] for m in province.read(run / "matches.csv")} == {"0.jpg", "2.jpg"}
+    (run / "frames" / "0.jpg").unlink()
+    (run / "frames" / "2.jpg").unlink()
+    province.match(tmp_path, "http://localhost:8002", log=lambda *a: None)
+    assert len(calls) == 2 and province.read(run / "matches.csv") == []
 
 
 def test_match_stops_without_caching_when_valhalla_is_down(tmp_path, monkeypatch):
@@ -242,6 +246,7 @@ def test_segment_one_restores_stale_rows_when_labelling_never_starts(tmp_path, m
     with pytest.raises(RuntimeError):
         province._segment_one(run)
     assert (run / "segmentation.csv").read_text() == "old rows"
+    assert json.loads((run / "segmentation.meta.json").read_text())["fingerprint"] == "old"
     assert not (run / "segmentation.stale.csv").exists()
 
     def succeed(frames_dir, out_dir, **kwargs):
