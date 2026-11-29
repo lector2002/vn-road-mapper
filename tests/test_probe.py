@@ -142,12 +142,15 @@ def test_train_picks_a_grass_threshold_from_vegetation_frames(tmp_path, capsys):
 
 
 class FakeRoadEmbedder:
-    def __init__(self, p):
-        self.p, self.crops = p, []
+    def __init__(self, p, wide_p=None):
+        self.p, self.wide_p, self.crops = p, p if wide_p is None else wide_p, []
 
-    def p_unpaved(self, image):
-        self.crops.append(image.size)
-        return self.p
+    def p_unpaved(self, image, *args, **kwargs):
+        return self.p_unpaved_many([image], *args, **kwargs)[0]
+
+    def p_unpaved_many(self, images, *args, **kwargs):
+        self.crops += [image.size for image in images]
+        return [self.p if i == 0 else self.wide_p for i, _ in enumerate(images)]
 
     def __call__(self, images):
         return np.ones((len(images), 1))
@@ -175,10 +178,28 @@ def test_road_check_labels_a_vegetation_frame_when_clip_and_pixels_agree():
     assert p.check({"label": "vegetation", "confidence": 0.9}, image, lane_map()) == {
         "label": "paved", "confidence": 0.9, "p_unpaved": 0.1
     }
-    assert embedder.crops == [(10, 40)]
+    assert embedder.crops == [(10, 40), (28, 55)]
     embedder.p = 0.8
     assert p.check({"label": "vegetation", "confidence": 0.9}, image, lane_map()) == {"label": "vegetation", "confidence": 0.9}
+    embedder.wide_p = 0.8
     assert p.check({"label": "other", "confidence": 0.0}, image, lane_map("dirt"))["label"] == "dirt"
+
+
+def test_road_check_wide_crop_vetoes_contradicted_reads():
+    image = Image.new("RGB", (40, 100))
+    summary = {"label": "vegetation", "confidence": 0.9}
+    p = probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0,
+                    embedder=FakeRoadEmbedder(0.8, wide_p=0.4), road_check=True)
+    assert p.check(summary, image, lane_map("dirt"))["label"] == "vegetation"
+    p.embedder = FakeRoadEmbedder(0.8, wide_p=0.6)
+    assert p.check(summary, image, lane_map("dirt"))["label"] == "dirt"
+    p.embedder = FakeRoadEmbedder(0.46, wide_p=0.5)
+    assert p.check(summary, image, lane_map())["label"] == "vegetation"
+    p.embedder = FakeRoadEmbedder(0.46, wide_p=0.2)
+    out = p.check(summary, image, lane_map())
+    assert out["label"] == "paved" and out["confidence"] == 0.54
+    p.embedder = FakeRoadEmbedder(0.1, wide_p=0.6)
+    assert p.check(summary, image, lane_map())["label"] == "paved"
 
 
 def test_road_check_runs_only_on_frames_that_do_not_vote():
@@ -187,11 +208,11 @@ def test_road_check_runs_only_on_frames_that_do_not_vote():
     image = Image.new("RGB", (40, 100))
     assert p.check({"label": "dirt", "confidence": 0.8}, image, lane_map("dirt")) == {"label": "dirt", "confidence": 0.8}
     assert p.check({"label": "paved", "confidence": 0.4}, image, lane_map("dirt"))["label"] == "dirt"
-    assert len(embedder.crops) == 1
+    assert len(embedder.crops) == 2
     p.road_check = False
     assert p.check({"label": "vegetation", "confidence": 0.9}, image, lane_map("dirt"))["label"] == "vegetation"
     assert p.check({"label": "vegetation", "confidence": 0.9}, image)["label"] == "vegetation"
-    assert len(embedder.crops) == 1
+    assert len(embedder.crops) == 2
 
 
 def test_road_check_round_trips_and_defaults_to_off(tmp_path):
@@ -224,7 +245,7 @@ def test_frames_the_road_check_leaves_alone_still_get_the_dirt_probe():
     image = Image.new("RGB", (40, 100))
     assert p.check({"label": "vegetation", "confidence": 0.9}, image, lane_map())["label"] == "dirt"
     assert p.check({"label": "paved", "confidence": 0.4}, image, lane_map())["label"] == "dirt"
-    assert len(embedder.crops) == 2
+    assert len(embedder.crops) == 4
 
 
 def occluded_lane_map(pixel_class="paved", width=40, height=100):
@@ -304,15 +325,23 @@ def test_occluded_road_read_preserves_a_strong_dirt_probe_flip():
 
 
 def test_occluded_single_crop_abstains_when_visible_road_evidence_disagrees():
-    embedder = FakeOcclusionEmbedder([0.878, 0.429, 0.225])
+    embedder = FakeOcclusionEmbedder([0.878, 0.429, 0.4, 0.225])
     p = probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0, embedder=embedder, road_check=True)
     out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), occluded_lane_map())
     assert out["label"] == "vegetation" and out["confidence"] == 0.9 and out["p_unpaved"] == 0.653
 
 
+def test_occluded_single_crop_broad_wide_read_vetoes_dirt():
+    embedder = FakeOcclusionEmbedder([0.878, 0.429, 0.2])
+    p = probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0, embedder=embedder, road_check=True)
+    out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), occluded_lane_map())
+    assert out["label"] == "vegetation" and out["confidence"] == 0.9
+    assert len(embedder.calls) == 3
+
+
 def test_occluded_single_crop_keeps_supported_dirt_read():
     class_map = occluded_lane_map("dirt")
-    embedder = FakeOcclusionEmbedder([0.824, 0.341, 0.734])
+    embedder = FakeOcclusionEmbedder([0.824, 0.341, 0.6, 0.734])
     p = probe.Probe(mean=[0], scale=[1], coef=[1], intercept=0, embedder=embedder, road_check=True)
     out = p.check({"label": "vegetation", "confidence": 0.9}, Image.new("RGB", (40, 100)), class_map)
     assert out["label"] == "dirt" and out["confidence"] == 0.824

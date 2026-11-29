@@ -43,6 +43,13 @@ STRONG_DIRT_PROBE = 0.8
 # When only one occlusion crop is confident, consistent visible road evidence can veto it.
 ROAD_EVIDENCE_MIXED_VETO = 0.7
 ROAD_EVIDENCE_VETO = 0.8
+# The tight road-box crop can make brown concrete read as dirt. Check it against the wider lower crop:
+# dirt votes need that independent read to lean unpaved, and marginal paved votes need it to be clearly paved.
+ROAD_CHECK_WIDE_DIRT = 0.5
+ROAD_CHECK_MARGINAL = 0.55
+ROAD_CHECK_WIDE_PAVED = 0.35
+# A single narrow-occlusion crop can make the same mistake. A confident broad paved read of the wide crop vetoes it.
+OCCLUSION_WIDE_PAVED_VETO = 0.3
 
 
 def crop_fraction(image, fraction):
@@ -182,12 +189,18 @@ class Probe:
     def road_checks(self, summary):
         return self.road_check and (summary["label"] in GRASS_LABELS or float(summary["confidence"]) < MIN_CONFIDENCE)
 
-    def check_road(self, summary, pixel_label, p):
+    def check_road(self, summary, pixel_label, p, wide_p=None):
         """Label a frame from its road box when CLIP (P(unpaved) = p) agrees with the road pixels."""
         clip_label = "dirt" if p >= 0.5 else "paved"
         if clip_label != pixel_label:
             return summary
-        return {**summary, "label": clip_label, "confidence": round(max(p, 1 - p), 3), "p_unpaved": round(p, 3)}
+        confidence = max(p, 1 - p)
+        if wide_p is not None:
+            if clip_label == "dirt" and wide_p < ROAD_CHECK_WIDE_DIRT:
+                return summary
+            if clip_label == "paved" and confidence < ROAD_CHECK_MARGINAL and wide_p > ROAD_CHECK_WIDE_PAVED:
+                return summary
+        return {**summary, "label": clip_label, "confidence": round(confidence, 3), "p_unpaved": round(p, 3)}
 
     def get_embedder(self):
         if self.embedder is None:
@@ -222,6 +235,8 @@ class Probe:
         if confident and len({unpaved for unpaved, _ in confident}) == 1:
             unpaved = confident[0][0]
             if len(confident) == 1:
+                if unpaved and embedder.p_unpaved(crops[1]) < OCCLUSION_WIDE_PAVED_VETO:
+                    return self.occluded_nonvote(summary, ps)
                 evidence = self.visible_road_evidence(image, class_map)
                 if evidence:
                     pixel_label, road_label, road_confidence = evidence
@@ -250,7 +265,8 @@ class Probe:
             found = road_box(class_map)
             if found:
                 box, pixel_label = found
-                checked = self.check_road(summary, pixel_label, self.get_embedder().p_unpaved(image.crop(box)))
+                p, wide_p = self.get_embedder().p_unpaved_many([image.crop(box), road_crop(image)])
+                checked = self.check_road(summary, pixel_label, p, wide_p)
                 if checked is not summary:
                     return checked
         if not self.checks(summary["label"]):
