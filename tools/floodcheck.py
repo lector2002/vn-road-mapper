@@ -11,6 +11,7 @@ only use flood maps made before that flood. Needs `pip install -r requirements-f
 import argparse
 import csv
 import glob
+import hashlib
 import json
 import math
 import re
@@ -152,8 +153,11 @@ def features_of(path, keep=lambda p: True):
             if f["geometry"] and keep(f["properties"])]
 
 
-def load_ems(out, polygons=True):
-    """One entry per EMS area of interest: its outline and everything any of its maps shows flooded."""
+def load_ems(out, polygons=True, bounds=None):
+    """One entry per EMS area of interest: its outline and everything any of its maps shows flooded.
+
+    With `bounds`, skip areas outside them before reading their often very large flood polygons.
+    """
     from shapely.geometry import shape
     from shapely.ops import unary_union
     areas = {}
@@ -171,9 +175,13 @@ def load_ems(out, polygons=True):
                                                          aoi["products"][0]["extent"])]]}).bounds}
             if polygons:
                 outline = unary_union([g for d in dirs for g in features_of(glob.glob(f"{d}/*areaOfInterestA*.json")[0])])
-                flooded = [g for d in dirs for g in features_of(glob.glob(f"{d}/*observedEventA*.json")[0],
+                area.update(outline=outline, flooded=[], bounds=outline.bounds)
+                if bounds is not None and not overlaps(outline.bounds, bounds):
+                    continue
+                area["flooded"] = [g for d in dirs for g in features_of(glob.glob(f"{d}/*observedEventA*.json")[0],
                                                                  lambda p: p.get("notation") == "Flooded area")]
-                area.update(outline=outline, flooded=flooded, bounds=outline.bounds)
+            elif bounds is not None and not overlaps(area["bounds"], bounds):
+                continue
             areas[key] = area
     return list(areas.values())
 
@@ -200,6 +208,21 @@ def read_near(path, bounds):
 
 def overlaps(a, b):
     return a[0] <= b[2] and a[2] >= b[0] and a[1] <= b[3] and a[3] >= b[1]
+
+
+def unique_contents(paths):
+    """The first copy of each exact file content in `paths`, preserving order."""
+    out, seen = [], set()
+    for path in paths:
+        h = hashlib.blake2b(digest_size=16)
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        key = h.hexdigest()
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
 
 
 def burn(geoms, bounds):

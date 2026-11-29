@@ -492,8 +492,9 @@ def flood(out, flood_dir, rules=None, log=print):
     area = outline(out)
     w, s, e, n = area.bounds
     pad = (w - 0.01, s - 0.01, e + 0.01, n + 0.01)
-    maps = [g for _, path, b in fc.unosat_maps(flood_dir) if fc.overlaps(b, pad) for g in fc.read_near(path, pad)]
-    maps += [g for a in fc.load_ems(flood_dir) if fc.overlaps(a["bounds"], pad) for g in a["flooded"]]
+    unosat_paths = [path for _, path, b in fc.unosat_maps(flood_dir) if fc.overlaps(b, pad)]
+    maps = [g for path in fc.unique_contents(unosat_paths) for g in fc.read_near(path, pad)]
+    maps += [g for a in fc.load_ems(flood_dir, bounds=pad) for g in a["flooded"]]
     history = fc.burn(maps, pad)
     dem_paths = ensure_dem_tiles(flood_dir, pad, fc.get, log)
     dem = fc.mosaic(dem_paths, pad)

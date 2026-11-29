@@ -4,9 +4,9 @@
 
 ## Result
 
-Every public street photo in Tỉnh Hà Tĩnh (the OSM `admin_level=4` outline) went through the pipeline in **3 h 51 min** on one 8-core CPU machine with no GPU, at **no data or software cost**. It gave a surface call on **669 roads, 635 km of the province's 16,289 km**, and **79 review proposals** (75 `paved`, 4 `unpaved`), with flood risk on all 61,573 roads, all loaded into PostGIS.
+Every public street photo in Tỉnh Hà Tĩnh (the OSM `admin_level=4` outline) went through the pipeline in **3 h 51 min** on one 8-core CPU machine with no GPU, at **no data or software cost**. It matched photos to **669 roads, 635 km of the province's 16,289 km**; **375** had any fused surface label, **148** passed the export confidence thresholds, and **79** became review proposals (75 `paved`, 4 `unpaved`). Flood risk was loaded for all 61,573 roads into PostGIS.
 
-Coverage follows the imagery: over a third of the trunk road length has a call, but 1.3% of residential roads and 0.5% of tracks, which are the rural lanes the project is for.
+Coverage follows the imagery: over a third of the trunk road length is covered, but 1.3% of residential roads and 0.5% of tracks, which are the rural lanes the project is for.
 
 ## Run
 
@@ -68,14 +68,14 @@ Rerunning a step skips what is done: with no new imagery, `frames`, `segment` an
 | | Count |
 |---|---|
 | Ways with fused votes | 669 (635 km) |
-| Surface call | 356 paved, 19 dirt, 294 too few or split votes |
+| Raw surface label | 356 paved, 19 dirt, 294 too few or split votes |
 | Proposals in `proposals.csv` | 77 `add` (no surface tag yet), 2 `change`, 69 `agree`, 521 `weak` |
 | Ways in `changes.osc` | 79 (75 `paved`, 4 `unpaved`) |
 | PostGIS rows | `roads` 61,573, `votes` 669, `proposals` 669, `flood` 61,573 |
 
-Road length with a call, by OSM class:
+Road length covered by imagery, by OSM class:
 
-| Class | km | km with a call | Share |
+| Class | km | km covered | Share |
 |---|---|---|---|
 | trunk | 511 | 186 | 36% |
 | secondary | 417 | 109 | 26% |
@@ -86,7 +86,7 @@ Road length with a call, by OSM class:
 | track | 1,522 | 7 | 0.5% |
 | All | 16,289 | 635 | 3.9% |
 
-The roads with a call are more flood-prone than the province: 60% of them are `high` flood risk against 25% of all roads, because the imaged main roads run along the coastal plain. In PostGIS that is one join, for example paved and dirt calls on `high` roads:
+The imaged roads are more flood-prone than the province: 60% of them are `high` flood risk against 25% of all roads, because the imaged main roads run along the coastal plain. In PostGIS that is one join, for example raw paved and dirt labels on `high` roads:
 
 ```sql
 select v.surface, count(*), round(sum(ST_Length(r.geom::geography)) / 1000) as km
