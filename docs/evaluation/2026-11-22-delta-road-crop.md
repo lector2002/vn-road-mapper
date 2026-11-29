@@ -49,4 +49,7 @@ Dev and test numbers are the `split` column of each `benchmark.csv`. The road ch
 
 ## Next
 
+Update: the wide-crop consistency pass is scored in [2026-11-29-road-check-wide-crop.md](2026-11-29-road-check-wide-crop.md).
+
+
 - Dirt on the Mekong set is still one place (Đức Hòa fill); more delta dirt photos (in progress separately) are needed before trusting the road check's dirt calls there.
