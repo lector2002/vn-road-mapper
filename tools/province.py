@@ -16,6 +16,7 @@ Nothing here edits OSM. Timings for each step are appended to timings.csv.
 """
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -285,10 +286,53 @@ def _segment_init(threads):
     _worker.update(probe=probe.load_default(), segmenter=seg.Segmenter(seg.DEFAULT_MODEL))
 
 
+def segmentation_fingerprint():
+    """Fingerprint of the code and probe configuration that produce segmentation rows."""
+    from pipeline.segmentation import probe, segment
+    h = hashlib.sha256()
+    for path in (Path(segment.__file__), Path(probe.__file__), probe.DEFAULT_PROBE):
+        h.update(path.name.encode())
+        h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def segmentation_meta(folder):
+    path = Path(folder) / "segmentation.meta.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def segmentation_current(folder, fingerprint=None):
+    return segmentation_meta(folder).get("fingerprint") == (fingerprint or segmentation_fingerprint())
+
+
 def _segment_one(folder):
     from pipeline.segmentation import segment as seg
     started = time.perf_counter()
-    rows = seg.run(folder / "frames", folder, overlays=0, probe=_worker["probe"], segmenter=_worker["segmenter"])[1]
+    labelled = folder / "segmentation.csv"
+    backup = folder / "segmentation.stale.csv"
+    meta = folder / "segmentation.meta.json"
+    old_meta = meta.read_text() if meta.exists() else None
+    backed_up = False
+    if labelled.exists() and not segmentation_current(folder):
+        backup.unlink(missing_ok=True)
+        labelled.replace(backup)
+        backed_up = True
+    meta.write_text(json.dumps({"fingerprint": segmentation_fingerprint()}))
+    try:
+        rows = seg.run(folder / "frames", folder, overlays=0, probe=_worker["probe"], segmenter=_worker["segmenter"])[1]
+    except Exception:
+        if backed_up and not labelled.exists():
+            backup.replace(labelled)
+            if old_meta is None:
+                meta.unlink(missing_ok=True)
+            else:
+                meta.write_text(old_meta)
+        raise
+    if backed_up:
+        backup.unlink(missing_ok=True)
     return folder.name, len(rows), time.perf_counter() - started
 
 
@@ -300,15 +344,28 @@ def labelled_frames(path):
             if all(r.get(field) not in (None, "") for field in CSV_FIELDS[:-1])}
 
 
-def pending_segmentation(out):
-    """Runs whose downloaded photos are not all labelled yet, largest first so workers finish together."""
-    todo = []
+def segmentation_states(out):
+    """(frame count, run folder, complete rows, current fingerprint, rows exist) for every run."""
+    fingerprint = segmentation_fingerprint()
+    states = []
     for folder in runs_of(out):
         names = {r["filename"] for r in present(folder)}
         labelled = folder / "segmentation.csv"
-        if names and not (labelled.exists() and names <= labelled_frames(labelled)):
-            todo.append((len(names), folder))
+        complete = labelled.exists() and names <= labelled_frames(labelled)
+        states.append((len(names), folder, complete, segmentation_current(folder, fingerprint), labelled.exists()))
+    return states
+
+
+def pending_segmentation(out):
+    """Runs whose downloaded photos are not all labelled yet, largest first so workers finish together."""
+    todo = [(n, folder) for n, folder, complete, current, _ in segmentation_states(out)
+            if n and not (complete and current)]
     return [f for _, f in sorted(todo, key=lambda t: (-t[0], t[1].name))]
+
+
+def stale_segmentation(out):
+    """Runs with rows made by another segmentation/probe version."""
+    return [folder for _, folder, _, current, exists in segmentation_states(out) if exists and not current]
 
 
 def segment(out, workers=2, log=print):
@@ -347,8 +404,11 @@ def match(out, url, log=print):
     for folder in runs_of(out):
         rows = sorted(present(folder), key=lambda r: r["timestamp"])
         names = {r["filename"] for r in rows}
-        if len(rows) < 2 or ((folder / "matches.csv").exists()
-                             and {m["filename"] for m in read(folder / "matches.csv")} == names):
+        if len(rows) < 2:
+            empty = dict.fromkeys(mm.CSV_FIELDS[1:], "")
+            write(folder / "matches.csv", mm.CSV_FIELDS, [{"filename": r["filename"], **empty} for r in rows])
+            continue
+        if (folder / "matches.csv").exists() and {m["filename"] for m in read(folder / "matches.csv")} == names:
             continue
         empty = dict.fromkeys(mm.CSV_FIELDS[1:], "")
         result = []
@@ -400,6 +460,29 @@ class Ways:
         return self.ways[str(way_id)]
 
 
+def ensure_dem_tiles(flood_dir, bounds, fetch, log=print):
+    """The available Copernicus DEM tiles covering `bounds`; unpublished offshore tiles are skipped."""
+    import urllib.error
+
+    from tools.floodcheck import DEM, tiles
+    paths = []
+    for la, lo in sorted(tiles(bounds)):
+        name = f"Copernicus_DSM_COG_10_N{la:02d}_00_E{lo:03d}_00_DEM"
+        path = Path(flood_dir) / "dem" / f"{name}.tif"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            log(f"flood: downloading DEM tile N{la:02d} E{lo:03d}")
+            try:
+                fetch(DEM.format(name), path)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                log(f"flood: DEM tile N{la:02d} E{lo:03d} is unavailable; skipping")
+                continue
+        paths.append(str(path))
+    return paths
+
+
 def flood(out, flood_dir, rules=None, log=print):
     """Phase 5 flood class for every road in the province; history is every public flood map that covers it."""
     from tools import floodcheck as fc
@@ -409,11 +492,11 @@ def flood(out, flood_dir, rules=None, log=print):
     area = outline(out)
     w, s, e, n = area.bounds
     pad = (w - 0.01, s - 0.01, e + 0.01, n + 0.01)
-    maps = [g for _, path, b in fc.unosat_maps(flood_dir) if fc.overlaps(b, pad) for g in fc.read_near(path, pad)]
-    maps += [g for a in fc.load_ems(flood_dir) if fc.overlaps(a["bounds"], pad) for g in a["flooded"]]
+    unosat_paths = [path for _, path, b in fc.unosat_maps(flood_dir) if fc.overlaps(b, pad)]
+    maps = [g for path in fc.unique_contents(unosat_paths) for g in fc.read_near(path, pad)]
+    maps += [g for a in fc.load_ems(flood_dir, bounds=pad) for g in a["flooded"]]
     history = fc.burn(maps, pad)
-    dem_paths = [p for la, lo in fc.tiles(pad) for p in
-                 glob.glob(str(flood_dir / "dem" / f"Copernicus_DSM_COG_10_N{la:02d}_00_E{lo:03d}_00_DEM.tif"))]
+    dem_paths = ensure_dem_tiles(flood_dir, pad, fc.get, log)
     dem = fc.mosaic(dem_paths, pad)
     z = np.where(dem.array == dem.nodata, np.nan, dem.array) if dem.nodata is not None else dem.array.astype(float)
     rel = Grid(relative_height(z, round(fc.REL_RADIUS_M / (abs(dem.transform.a) * 111_320))), dem.transform, None)
@@ -498,34 +581,46 @@ def db(out, dsn, log=print):
 
 
 def summary(out, log=print):
-    """What the run covered: photos, matched frames, road length with a fused call by class, proposals, step times."""
+    """What the run covered: photos, matched frames, raw labels, and confident surface calls."""
     from collections import Counter
     out = Path(out)
     roads = {r["way_id"]: r for r in read(out / "flood_risk.csv")}
     fused = {r["way_id"]: r for r in read(out / "ways.csv")}
     proposals = read(out / "proposals.csv")
     imagery_rows = read(out / "imagery.csv")
-    km = defaultdict(lambda: [0.0, 0.0])
+    confident = {r["way_id"] for r in proposals if r["status"] != "weak"}
+    km = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])  # all roads, imaged, raw label, confident call
     for way_id, r in roads.items():
-        km[r["highway"]][0] += float(r["length_m"]) / 1000
+        length_km = float(r["length_m"]) / 1000
+        km[r["highway"]][0] += length_km
         if way_id in fused:
-            km[r["highway"]][1] += float(r["length_m"]) / 1000
-    total, seen = sum(v[0] for v in km.values()), sum(v[1] for v in km.values())
+            km[r["highway"]][1] += length_km
+            if fused[way_id]["surface"]:
+                km[r["highway"]][2] += length_km
+                if way_id in confident:
+                    km[r["highway"]][3] += length_km
+    total, covered, labelled, called = (sum(v[i] for v in km.values()) for i in range(4))
     matched = sum(1 for folder in runs_of(out) if (folder / "matches.csv").exists()
                   for m in read(folder / "matches.csv") if m["way_id"])
+    with_label = {w: r for w, r in fused.items() if r["surface"]}
+    with_call = {w: r for w, r in with_label.items() if w in confident}
     result = {
         "photos": dict(Counter(r["source"] for r in imagery_rows)),
         "runs": len(runs_of(out)),
         "matched_frames": matched,
-        "ways_with_call": len(fused),
+        "ways_covered": len(fused),
+        "ways_with_label": len(with_label),
+        "ways_with_call": len(with_call),
         "road_km": round(total, 1),
-        "road_km_with_call": round(seen, 1),
-        "km_by_highway": {k: [round(v[0], 1), round(v[1], 1)] for k, v in sorted(km.items(), key=lambda kv: -kv[1][0])},
+        "road_km_covered": round(covered, 1),
+        "road_km_with_label": round(labelled, 1),
+        "road_km_with_call": round(called, 1),
+        "km_by_highway": {k: [round(x, 1) for x in v] for k, v in sorted(km.items(), key=lambda kv: -kv[1][0])},
         "surface_calls": dict(Counter(r["surface"] for r in fused.values())),
         "proposals": dict(Counter(r["status"] for r in proposals)),
         "proposed_tags": dict(Counter(r["proposed_surface"] for r in proposals if r["proposed_surface"])),
         "flood_risk_all": dict(Counter(r["flood_risk"] for r in roads.values())),
-        "flood_risk_with_call": dict(Counter(roads[w]["flood_risk"] for w in fused if w in roads)),
+        "flood_risk_with_call": dict(Counter(roads[w]["flood_risk"] for w in with_call if w in roads)),
         "seconds": seconds_by_step(out),
     }
     (out / "summary.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))

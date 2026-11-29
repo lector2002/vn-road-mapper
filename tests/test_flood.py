@@ -157,3 +157,45 @@ def test_read_rows_accepts_a_table_without_gfd_columns(tmp_path):
     path.write_text("way_id,samples,history,water,z_min,rel_min,flooded\n1,4,0.5,,3.0,-2.0,1\n")
     row = read_rows(path)[0]
     assert row["history"] == 0.5 and row["gfd"] == "" and row["flooded"] == 1
+
+
+def test_load_ems_skips_flood_polygons_outside_bounds(tmp_path):
+    pytest.importorskip("shapely")
+    import json
+
+    from tools import floodcheck as fc
+
+    def extent(w, s, e, n):
+        return f"POLYGON (({w} {s}, {e} {s}, {e} {n}, {w} {n}, {w} {s}))"
+
+    def feature(w, s, e, n, notation=""):
+        return {"type": "Feature", "properties": {"notation": notation},
+                "geometry": {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}}
+
+    ems = tmp_path / "ems"
+    ems.mkdir()
+    aois = [{"number": 1, "name": "near", "extent": extent(105, 18, 106, 19)},
+            {"number": 2, "name": "far", "extent": extent(110, 10, 111, 11)}]
+    for code in fc.EVENTS:
+        (ems / f"{code}.json").write_text(json.dumps({"results": [{"aois": aois if code == "EMSR754" else []}]}))
+    for number, w, s, e, n in [(1, 105, 18, 106, 19), (2, 110, 10, 111, 11)]:
+        folder = ems / f"EMSR754_AOI{number:02d}_DEL_PRODUCT_v1"
+        folder.mkdir()
+        (folder / f"aoi{number}_areaOfInterestA_v1.json").write_text(json.dumps({"features": [feature(w, s, e, n)]}))
+    near = ems / "EMSR754_AOI01_DEL_PRODUCT_v1" / "near_observedEventA_v1.json"
+    near.write_text(json.dumps({"features": [feature(105.2, 18.2, 105.3, 18.3, "Flooded area")]}))
+    (ems / "EMSR754_AOI02_DEL_PRODUCT_v1" / "far_observedEventA_v1.json").write_text("not json")
+
+    areas = fc.load_ems(tmp_path, bounds=(104, 17, 107, 19))
+    assert len(areas) == 1 and areas[0]["aoi"].startswith("01") and len(areas[0]["flooded"]) == 1
+
+
+def test_unique_contents_keeps_only_the_first_copy(tmp_path):
+    from tools.floodcheck import unique_contents
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    three = tmp_path / "three"
+    one.write_bytes(b"same")
+    two.write_bytes(b"same")
+    three.write_bytes(b"different")
+    assert unique_contents([one, two, three, one]) == [one, three]
