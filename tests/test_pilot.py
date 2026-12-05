@@ -81,7 +81,9 @@ def test_build_writes_tag_fix_tasks_and_drops_ways_tagged_since(tmp_path, run_di
         "operationType": "modifyElement",
         "data": {"id": "way/1", "operations": [{"operation": "setTags", "data": {"surface": "unpaved"}}]}}]}
     assert (tmp_path / "out" / "pilot.csv").read_text(encoding="utf-8").startswith("way_id,osm,")
-    assert '"way_id": "1"' in (tmp_path / "out" / "review.html").read_text(encoding="utf-8")
+    page = (tmp_path / "out" / "review.html").read_text(encoding="utf-8")
+    assert '"way_id": "1"' in page
+    assert 'p.water_share === undefined || p.water_share === "" ? "not measured"' in page
 
 
 @pytest.mark.parametrize("column, values, expected", [
